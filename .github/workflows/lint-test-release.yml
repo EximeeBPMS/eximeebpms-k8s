@@ -75,6 +75,11 @@ jobs:
           python-version: "${{ env.PYTHON_VERSION }}"
           check-latest: true
 
+      # chart-testing-action runs sigstore/cosign-installer internally, and its script calls
+      # envsubst, which the minimal ubuntu-slim image does not ship.
+      - name: Install envsubst
+        run: command -v envsubst >/dev/null || { sudo apt-get update -q && sudo apt-get install -y gettext-base; }
+
       - name: Set up chart-testing
         uses: helm/chart-testing-action@v2.9.0
 
