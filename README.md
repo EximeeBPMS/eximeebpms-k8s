@@ -88,6 +88,63 @@ pass in CI (see below). Namespaces enforcing the `restricted`
 [Pod Security Admission](https://kubernetes.io/docs/concepts/security/pod-security-admission/) level
 (`pod-security.kubernetes.io/enforce: restricted`) can deploy this chart/manifests without further changes.
 
+## TLS profile for the ingress
+
+The default pods serve HTTP on container port 8080. `ingress.tls` names the certificate Secret;
+the ingress controller, not this chart, selects TLS protocols and key-exchange groups. TLS on the
+client-to-ingress connection does not encrypt the ingress-to-pod hop or outbound application connections.
+Protect those separately according to your deployment's trust boundaries.
+
+For an nginx-based controller built with OpenSSL 3.5 or newer, a candidate TLS 1.3 profile is:
+
+```nginx
+ssl_protocols TLSv1.3;
+ssl_ecdh_curve X25519MLKEM768:X25519:secp384r1;
+```
+
+This offers hybrid ML-KEM key exchange and classical fallback. It is not a CNSA 2.0 compliance profile:
+clients can negotiate classical groups, and certificate signatures remain RSA/ECDSA. TLS 1.3 and an AES
+cipher suite alone do not prove that hybrid key exchange was negotiated. Keep TLS 1.2 only where an
+identified client needs it, with a separately reviewed TLS 1.2 cipher policy.
+
+For an existing Kubernetes **ingress-nginx** installation, the corresponding controller ConfigMap keys
+are shown below. These are controller-wide settings, not EximeeBPMS Helm values; other controllers,
+including F5 NGINX Ingress Controller, use different configuration. Check your controller's supported
+lifecycle and exact nginx/OpenSSL build before adopting this example.
+
+```yaml
+data:
+  ssl-protocols: "TLSv1.3"
+  ssl-ecdh-curve: "X25519MLKEM768:X25519:secp384r1"
+```
+
+Validate the rendered nginx configuration and test on a non-production controller before rollout.
+An older OpenSSL may reject the hybrid group and prevent a reload. Conversely, an explicit groups list
+without `X25519MLKEM768` can pass `nginx -t` while disabling hybrid negotiation. Do not assume controller
+defaults preserve OpenSSL defaults. Check all hosted applications before changing a shared controller.
+
+Use an OpenSSL 3.5+ client and a hostname covered by the server's certificate:
+
+```shell
+openssl s_client -connect eximeebpms.example.com:443 \
+  -servername eximeebpms.example.com -verify_hostname eximeebpms.example.com \
+  -verify_return_error -tls1_3 -groups X25519MLKEM768 -brief </dev/null
+```
+
+Supply `-CAfile /path/to/ca.pem` for a private CA. Require successful certificate verification and
+`Negotiated TLS1.3 group: X25519MLKEM768`. Repeat with `-groups X25519` to test classical fallback,
+then with no `-groups` restriction to see what the client's defaults negotiate. A forced-group test
+proves capability, not the behavior of all real clients. Test HTTP access with your actual clients too.
+
+The profile's hybrid and classical handshakes were tested with nginx 1.30.4, built
+with OpenSSL 3.5.7 and running with OpenSSL 3.5.8.
+It has not been validated against every ingress controller. JVM support also depends on the exact vendor
+and patch: the tested Enterprise Run 1.4.4-ee image's Alpine OpenJDK 25.0.5.1 negotiated the hybrid;
+this must not be generalized to all JDK 25 builds.
+
+References: [nginx TLS directives](https://nginx.org/en/docs/http/ngx_http_ssl_module.html#ssl_ecdh_curve),
+[ingress-nginx ConfigMap](https://kubernetes.github.io/ingress-nginx/user-guide/nginx-configuration/configmap/#ssl-ecdh-curve).
+
 ## Supply chain
 
 - **CI security lint**: rendered manifests (the Helm chart output and every Kustomize overlay) are scanned
